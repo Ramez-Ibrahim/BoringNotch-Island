@@ -167,6 +167,46 @@ struct BatteryMenuView: View {
 }
 
 /// A view that displays the battery status and allows interaction to show detailed information.
+struct ChargingIndicator: View {
+    let charging: Bool
+    let level: Float
+    let showPercentage: Bool
+    let isInLowPowerMode: Bool
+
+    private var tint: Color { isInLowPowerMode ? .yellow : .green }
+    private var track: Color { tint.opacity(0.37) }
+
+    static func percentage(_ level: Float) -> Int {
+        level.isFinite ? Int(min(100, max(0, level.rounded()))) : 0
+    }
+
+    var body: some View {
+        let percent = Self.percentage(level)
+        HStack(spacing: 5) {
+            if showPercentage {
+                Text("\(percent)%")
+                    .font(.system(size: 14, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(tint)
+            }
+            HStack(spacing: 1) {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(track)
+                    .frame(width: 24, height: 13)
+                    .overlay(alignment: .leading) {
+                        tint.frame(width: 24 * CGFloat(percent) / 100)
+                            .transaction { $0.animation = nil }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                Capsule().fill(track).frame(width: 2, height: 5)
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(charging ? "Charging, \(percent) percent" : "Battery, \(percent) percent")
+    }
+}
+
 struct BoringBatteryView: View {
     
     @State var batteryWidth: CGFloat = 26
@@ -192,20 +232,26 @@ struct BoringBatteryView: View {
                 showPopupMenu.toggle()
             }
         }) {
-            HStack {
-                if Defaults[.showBatteryPercentage] {
-                    Text("\(Int32(levelBattery))%")
-                        .font(.callout)
-                        .foregroundStyle(.white)
+            if isForNotification && isPluggedIn {
+                ChargingIndicator(charging: isCharging, level: levelBattery,
+                                  showPercentage: Defaults[.showBatteryPercentage],
+                                  isInLowPowerMode: isInLowPowerMode)
+            } else {
+                HStack {
+                    if Defaults[.showBatteryPercentage] {
+                        Text("\(Int32(levelBattery))%")
+                            .font(.callout)
+                            .foregroundStyle(.white)
+                    }
+                    BatteryView(
+                        levelBattery: levelBattery,
+                        isPluggedIn: isPluggedIn,
+                        isCharging: isCharging,
+                        isInLowPowerMode: isInLowPowerMode,
+                        batteryWidth: batteryWidth,
+                        isForNotification: isForNotification
+                    )
                 }
-                BatteryView(
-                    levelBattery: levelBattery,
-                    isPluggedIn: isPluggedIn,
-                    isCharging: isCharging,
-                    isInLowPowerMode: isInLowPowerMode,
-                    batteryWidth: batteryWidth,
-                    isForNotification: isForNotification
-                )
             }
         }
         .buttonStyle(ScaleButtonStyle())
@@ -237,6 +283,7 @@ struct BoringBatteryView: View {
             vm.isBatteryPopoverActive = showPopupMenu
         }
         .onDisappear {
+            if showPopupMenu { vm.isBatteryPopoverActive = false }
             hideTask?.cancel()
             hideTask = nil
         }
