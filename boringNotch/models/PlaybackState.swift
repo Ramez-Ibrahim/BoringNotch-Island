@@ -28,6 +28,8 @@ struct PlaybackState {
     var artwork: Data?
     var volume: Double = 0.5
     var isFavorite: Bool = false
+    var spotifyID: String?
+    var spotifyEpisode: Bool?
 }
 
 extension PlaybackState: Equatable {
@@ -43,5 +45,7 @@ extension PlaybackState: Equatable {
             && lhs.repeatMode == rhs.repeatMode
             && lhs.artwork == rhs.artwork
             && lhs.isFavorite == rhs.isFavorite
+            && lhs.spotifyID == rhs.spotifyID
+            && lhs.spotifyEpisode == rhs.spotifyEpisode
     }
 }
