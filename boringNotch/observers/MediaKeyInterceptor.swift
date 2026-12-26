@@ -237,7 +237,7 @@ final class MediaKeyInterceptor {
         Task { @MainActor in
             switch keyType {
             case .soundUp, .soundDown, .mute:
-                let v = VolumeManager.shared.rawVolume
+                let v = VolumeManager.shared.displayedVolume
                 BoringViewCoordinator.shared.toggleSneakPeek(status: true, type: .volume, value: CGFloat(v))
             case .brightnessUp, .brightnessDown:
                 if command {
