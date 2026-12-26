@@ -40,20 +40,17 @@ struct MinimalFaceFeatures: View {
             }
         }
         .frame(width: self.width, height: self.height) // Maximum size of face
-        .onAppear {
-            startBlinking()
-        }
-    }
-    
-    func startBlinking() {
-        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
-            withAnimation(.spring(duration: 0.2)) {
-                isBlinking = true
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                withAnimation(.spring(duration: 0.2)) {
-                    isBlinking = false
-                }
+        .task {
+            // Keep the 3-second cadence, including the 100 ms blink.
+            isBlinking = false
+            var next = ContinuousClock.now
+            while !Task.isCancelled {
+                next += .seconds(3)
+                do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
+                withAnimation(.spring(duration: 0.2)) { isBlinking = true }
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                withAnimation(.spring(duration: 0.2)) { isBlinking = false }
+                if next + .seconds(3) <= .now { next = .now }
             }
         }
     }
