@@ -11,6 +11,7 @@ import Cocoa
 import Foundation
 import CoreImage
 import CoreGraphics
+import simd
 import CoreImage.CIFilterBuiltins
 
 extension NSImage {
@@ -165,5 +166,60 @@ extension Color {
         blue = min(blue * scale, 1.0)
         
         return Color(red: Double(red), green: Double(green), blue: Double(blue), opacity: Double(alpha))
+    }
+}
+
+// Pick a dominant shade and contrasting accents from a small sRGB thumbnail.
+enum WavePalette {
+    private struct Swatch {
+        var rgb = SIMD3<Double>.zero
+        var count = 0
+        var mean: SIMD3<Double> { rgb / Double(count) }
+        var weight: Double {
+            let c = mean
+            return sqrt(Double(count)) * (0.22 + 2 * (c.max() - c.min()))
+        }
+        var visible: NSColor {
+            let c = mean
+            let luma = 0.213 * c.x + 0.715 * c.y + 0.072 * c.z
+            let lift = max(0, 0.49 - luma) / max(0.001, 1 - luma)
+            let v = c + (SIMD3<Double>(repeating: 1) - c) * lift
+            return NSColor(srgbRed: v.x, green: v.y, blue: v.z, alpha: 1)
+        }
+    }
+
+    static func colors(_ image: CGImage) -> [NSColor] {
+        let side = 48
+        let fallback = Array(repeating: NSColor.lightGray, count: 3)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                  bytesPerRow: side * 4, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue |
+                                      CGBitmapInfo.byteOrder32Big.rawValue),
+              let bytes = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return fallback }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        var bins = Array(repeating: Swatch(), count: 512)
+        for i in stride(from: 0, to: side * side * 4, by: 4) where bytes[i+3] >= 200 {
+            let r = Int(bytes[i]), g = Int(bytes[i+1]), b = Int(bytes[i+2])
+            let key = (r >> 5) * 64 + (g >> 5) * 8 + (b >> 5)
+            bins[key].rgb += SIMD3(Double(r), Double(g), Double(b)) / Double(bytes[i+3])
+            bins[key].count += 1
+        }
+        let samples = bins.filter { $0.count >= 4 }
+        guard let main = samples.max(by: { $0.weight < $1.weight }) else { return fallback }
+        var chosen = [main]
+        while chosen.count < 3 {
+            func score(_ sample: Swatch) -> Double {
+                let distance = chosen.map { simd_distance(sample.mean, $0.mean) }.min() ?? 0
+                return distance * sample.weight
+            }
+            guard let next = samples.max(by: { score($0) < score($1) }), score(next) > 0 else { break }
+            chosen.append(next)
+        }
+        let accent = chosen.count > 1 ? chosen[1].visible : main.visible
+        let middle = chosen.count > 2 ? chosen[2].visible :
+            (main.visible.blended(withFraction: 0.5, of: accent) ?? main.visible)
+        return [main.visible, middle, accent]
     }
 }

@@ -48,7 +48,7 @@ struct OpenNotchHUD: View {
             
             // Slider or Status Text
             if type != .mic {
-                DraggableProgressBar(value: $value, onChange: { newVal in
+                DraggableProgressBar(value: $value, animateVolume: type == .volume, onChange: { newVal in
                      updateSystemValue(newVal)
                 })
                 .frame(width: showPercentage ? 65 : 108) // Fixed width for consistency

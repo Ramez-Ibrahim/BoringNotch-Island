@@ -78,7 +78,7 @@ struct InlineHUD: View {
                         .contentTransition(.interpolate)
                 } else {
                         HStack {
-                        DraggableProgressBar(value: $value, onChange: { v in
+                        DraggableProgressBar(value: $value, animateVolume: type == .volume, onChange: { v in
                             if type == .volume {
                                 VolumeManager.shared.setAbsolute(Float32(v))
                             } else if type == .brightness {

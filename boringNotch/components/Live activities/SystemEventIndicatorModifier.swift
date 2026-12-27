@@ -59,7 +59,7 @@ struct SystemEventIndicatorModifier: View {
                     EmptyView()
             }
             if (eventType != .mic) {
-                DraggableProgressBar(value: $value)
+                DraggableProgressBar(value: $value, animateVolume: eventType == .volume)
                 if Defaults[.showClosedNotchHUDPercentage] {
                     Text("\(Int(value * 100))%")
                         .font(.system(size: 12, weight: .medium))
@@ -98,6 +98,8 @@ struct SystemEventIndicatorModifier: View {
 struct DraggableProgressBar: View {
     @EnvironmentObject var vm: BoringViewModel
     @Binding var value: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var animateVolume: Bool
     var onChange: ((CGFloat) -> Void)? = nil
     
     @State private var isDragging = false
@@ -129,6 +131,8 @@ struct DraggableProgressBar: View {
                             Color.clear,
                             radius: 8, x: 3)
                         .opacity(value.isZero ? 0 : 1)
+                        .animation(animateVolume && !isDragging && !reduceMotion ? .smooth(duration: 0.16) : nil,
+                                   value: value)
                 }
                 .gesture(
                     DragGesture(minimumDistance: 0)

@@ -97,6 +97,14 @@ final class XPCHelperClient: NSObject {
     
     // MARK: - Accessibility
     
+    @MainActor func airPodsBattery(_ name: String) async -> String {
+        do {
+            return try await ensureRemoteService().withContinuation { service, continuation in
+                service.airPodsBattery(name) { result in continuation.resume(returning: result) }
+            }
+        } catch { return "" }
+    }
+
     nonisolated func requestAccessibilityAuthorization() {
         Task {
             let service = await MainActor.run {

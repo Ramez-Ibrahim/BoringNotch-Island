@@ -6,12 +6,139 @@
 //
 
 import Foundation
+import AppKit
 import ApplicationServices
 import IOKit
 import CoreGraphics
+import IOBluetooth
 
 class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
     
+    // Serialize scans across rows and windows. Only cache the Bluetooth
+    // snapshot. Read in-ear status live on every request.
+    private let batteryQueue = DispatchQueue(label: "boringNotch.battery", qos: .utility)
+    private var snapshot: (data: Data, time: ContinuousClock.Instant)?
+    private var placementByName: [String: Wear] = [:]
+
+    @objc func airPodsBattery(_ name: String, with reply: @escaping (String) -> Void) {
+        guard name.localizedCaseInsensitiveContains("AirPods") else { reply(""); return }
+        batteryQueue.async { [self] in
+            if let snapshot, snapshot.time.duration(to: .now) < .seconds(12) {
+                let wear = DispatchQueue.main.sync { Self.earPlacement(for: name, data: snapshot.data) }
+                let reading = Self.batterySummary(snapshot.data, for: name, wear: wear)
+                if !reading.isEmpty, placementByName[name] == wear || placementByName[name] == nil {
+                    placementByName[name] = wear
+                    reply(reading)
+                    return
+                }
+            }
+
+            let process = Process()
+            let pipe = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
+            process.arguments = ["SPBluetoothDataType", "-json", "-timeout", "5"]
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            do { try process.run() } catch { reply(""); return }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0, !data.isEmpty else { reply(""); return }
+            let wear = DispatchQueue.main.sync { Self.earPlacement(for: name, data: data) }
+            snapshot = (data, .now)
+            placementByName = [name: wear]
+            reply(Self.batterySummary(data, for: name, wear: wear))
+        }
+    }
+
+    // Optional IOBluetooth getters. The profiler can retain a battery value
+    // for a bud already back in its case, so check the live connection too.
+    private static func earPlacement(for name: String, data: Data) -> Wear {
+        guard !name.localizedCaseInsensitiveContains("AirPods Max") else { return .unknown }
+        let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let radios = root?["SPBluetoothDataType"] as? [[String: Any]] ?? []
+        let devices = radios.flatMap { $0["device_connected"] as? [[String: [String: Any]]] ?? [] }
+        let address = devices.compactMap { $0[name]?["device_address"] as? String }.first
+        let normalize = { (s: String) in s.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let connected = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] ?? []).filter { $0.isConnected() }
+        let pods = connected.filter { $0.name?.localizedCaseInsensitiveContains("AirPods") == true }
+        let onlyPair = pods.count == 1 && devices.flatMap({ $0.keys }).filter({ $0.localizedCaseInsensitiveContains("AirPods") }).count == 1
+        if let device = connected.first(where: { d in
+            guard let address, !address.isEmpty else { return false }
+            return normalize(d.addressString ?? "") == normalize(address)
+        }) ?? pods.first(where: { normalize($0.name ?? "") == normalize(name) }) ?? (onlyPair ? pods.first : nil) {
+            let update = NSSelectorFromString("updateFromServer")
+            if device.responds(to: update) { _ = device.perform(update) }
+            func field(_ key: String) -> Int? {
+                guard device.responds(to: NSSelectorFromString(key)) else { return nil }
+                return (device.value(forKey: key) as? NSNumber)?.intValue
+            }
+            let live = livePlacement(field("batteryPercentLeft"), field("batteryPercentRight"))
+            guard field("isInEarDetectionSupported") == 1,
+                  let side = field("primaryBud"), let primary = field("primaryInEar"),
+                  let secondary = field("secondaryInEar") else { return live }
+            let detected = placement(side, primary, secondary)
+            return detected == .unknown ? live : detected
+        }
+        return .unknown
+    }
+
+    enum Wear { case left, right, both, neither, unknown }
+
+    static func livePlacement(_ left: Int?, _ right: Int?) -> Wear {
+        guard let left, let right else { return .unknown }
+        switch ((1...100).contains(left), (1...100).contains(right)) {
+        case (true, false): return .left
+        case (false, true): return .right
+        case (true, true): return .both
+        default: return .unknown
+        }
+    }
+
+    static func placement(_ side: Int, _ primary: Int, _ secondary: Int) -> Wear {
+        // IOBluetooth encodes in-ear as zero. The primary bud can change sides.
+        guard (1...2).contains(side), (0...3).contains(primary), (0...3).contains(secondary) else { return .unknown }
+        switch (primary == 0, secondary == 0) {
+        case (true, true): return .both
+        case (false, false): return .neither
+        case (true, false): return side == 1 ? .left : .right
+        case (false, true): return side == 1 ? .right : .left
+        }
+    }
+
+    static func batterySummary(_ data: Data, for name: String, wear: Wear = .unknown) -> String {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let radios = root["SPBluetoothDataType"] as? [[String: Any]] else { return "" }
+        for radio in radios {
+            let devices = radio["device_connected"] as? [[String: [String: Any]]] ?? []
+            for device in devices {
+                guard let info = device[name] else { continue }
+                func level(_ key: String) -> Int? {
+                    guard let value = info["device_batteryLevel" + key],
+                          let n = Int(String(describing: value).trimmingCharacters(in: CharacterSet(charactersIn: "% "))),
+                          (0...100).contains(n) else { return nil }
+                    return n
+                }
+                let left = level("Left"), right = level("Right")
+                let headset: String
+                let main = (level("Main") ?? level("")).map { "\($0)%" } ?? ""
+                // Single-ear mode keeps both levels in fixed left/right order.
+                // The inactive bud may only have a last reported reading.
+                if wear == .both, let left, let right {
+                    headset = "\(min(left, right))%"
+                } else if wear == .left || wear == .right ||
+                            (wear != .both && (left != nil || right != nil)) {
+                    headset = [left, right].map { $0.map { "\($0)%" } ?? "" }.joined(separator: ",")
+                } else {
+                    headset = main
+                }
+                let chargingCase = level("Case") ?? level("ChargingCase")
+                guard let chargingCase else { return headset }
+                return headset + "|\(chargingCase)%"
+            }
+        }
+        return ""
+    }
+
     @objc func isAccessibilityAuthorized(with reply: @escaping (Bool) -> Void) {
         reply(AXIsProcessTrusted())
     }

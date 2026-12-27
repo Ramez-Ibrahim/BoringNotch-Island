@@ -237,20 +237,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         newPlaybackState.album = payload.album ?? (diff ? self.playbackState.album : "")
         newPlaybackState.duration = payload.duration ?? (diff ? self.playbackState.duration : 0)
         
-        if let elapsedTime = payload.elapsedTime {
-            newPlaybackState.currentTime = elapsedTime
-        } else if diff {
-            if payload.playing == false {
-                let timeSinceLastUpdate = Date().timeIntervalSince(self.playbackState.lastUpdated)
-                newPlaybackState.currentTime = self.playbackState.currentTime + (self.playbackState.playbackRate * timeSinceLastUpdate)
-            } else {
-                newPlaybackState.currentTime = self.playbackState.currentTime
-            }
-        } else {
-            newPlaybackState.currentTime = 0
-        }
-
-        
         if let shuffleMode = payload.shuffleMode {
             newPlaybackState.isShuffled = shuffleMode != 1
         } else if !diff {
@@ -274,17 +260,25 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
             newPlaybackState.artwork = nil
         }
 
-        if let dateString = payload.timestamp,
-           let date = ISO8601DateFormatter().date(from: dateString) {
-            newPlaybackState.lastUpdated = date
-        } else if !diff {
-            newPlaybackState.lastUpdated = Date()
+        // Keep the position and its time anchor together across partial updates.
+        let previous = self.playbackState
+        newPlaybackState.playbackRate = payload.playbackRate ?? (diff ? previous.playbackRate : 1.0)
+        newPlaybackState.isPlaying = payload.playing ?? (diff ? previous.isPlaying : false)
+        let timestamp = payload.timestamp.flatMap { ISO8601DateFormatter().date(from: $0) }
+        let now = Date()
+        if !diff || payload.elapsedTime != nil {
+            newPlaybackState.currentTime = payload.elapsedTime ?? 0
+            newPlaybackState.lastUpdated = timestamp ?? now
+        } else if previous.isPlaying != newPlaybackState.isPlaying ||
+                    previous.playbackRate != newPlaybackState.playbackRate {
+            let anchor = max(previous.lastUpdated, timestamp ?? now)
+            let delta = previous.isPlaying ? anchor.timeIntervalSince(previous.lastUpdated) : 0
+            newPlaybackState.currentTime = previous.currentTime + delta * previous.playbackRate
+            newPlaybackState.lastUpdated = anchor
         } else {
-            newPlaybackState.lastUpdated = self.playbackState.lastUpdated
+            newPlaybackState.currentTime = previous.currentTime
+            newPlaybackState.lastUpdated = previous.lastUpdated
         }
-
-        newPlaybackState.playbackRate = payload.playbackRate ?? (diff ? self.playbackState.playbackRate : 1.0)
-        newPlaybackState.isPlaying = payload.playing ?? (diff ? self.playbackState.isPlaying : false)
         newPlaybackState.bundleIdentifier = (
             payload.parentApplicationBundleIdentifier ??
             payload.bundleIdentifier ??

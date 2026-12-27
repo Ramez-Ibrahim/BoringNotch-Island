@@ -34,6 +34,7 @@ class SpotifyController: MediaControllerProtocol {
     // Constant for time between command and update
     private let commandUpdateDelay: Duration = .milliseconds(25)
 
+    private var requestedArtworkURL: String?
     private var lastArtworkURL: String?
     private var artworkFetchTask: Task<Void, Never>?
     
@@ -96,6 +97,7 @@ class SpotifyController: MediaControllerProtocol {
         NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == playbackState.bundleIdentifier }
     }
     
+    @MainActor
     func updatePlaybackInfo() async {
         guard let descriptor = try? await fetchPlaybackInfoAsync() else { return }
         guard descriptor.numberOfItems >= 10 else { return }
@@ -127,39 +129,35 @@ class SpotifyController: MediaControllerProtocol {
             volume: Double(volumePercentage) / 100.0
         )
 
+        if let uri = descriptor.atIndex(11)?.stringValue {
+            state.spotifyID = SpotifyRating.trackID(uri)
+            if uri.hasPrefix("spotify:episode:") { state.spotifyEpisode = true }
+            else if state.spotifyID != nil { state.spotifyEpisode = false }
+        }
+
         if artworkURL == lastArtworkURL, let existingArtwork = self.playbackState.artwork {
             state.artwork = existingArtwork
         }
 
-    playbackState = state
-
-        if !artworkURL.isEmpty, let url = URL(string: artworkURL) {
-            guard artworkURL != lastArtworkURL || state.artwork == nil else { return }
+        playbackState = state
+        if requestedArtworkURL != artworkURL {
             artworkFetchTask?.cancel()
-
-            let currentState = state
-
-            artworkFetchTask = Task {
-                do {
-                    let data = try await ImageService.shared.fetchImageData(from: url)
-
-                    await MainActor.run { [weak self] in
-                        guard let self = self else { return }
-                        var updatedState = currentState
-                        updatedState.artwork = data
-                        self.playbackState = updatedState
-                        self.lastArtworkURL = artworkURL
-                        self.artworkFetchTask = nil
-                    }
-                } catch {
-                    await MainActor.run { [weak self] in
-                        self?.artworkFetchTask = nil
-                    }
-                }
-            }
+            artworkFetchTask = nil
+            requestedArtworkURL = artworkURL
+        }
+        guard state.artwork == nil, artworkFetchTask == nil,
+              !artworkURL.isEmpty, let url = URL(string: artworkURL) else { return }
+        artworkFetchTask = Task { @MainActor [weak self] in
+            let data = try? await ImageService.shared.fetchImageData(from: url)
+            guard !Task.isCancelled, let self, self.requestedArtworkURL == artworkURL else { return }
+            self.artworkFetchTask = nil
+            guard let data else { return }
+            // Update only the artwork, preserving newer track and transport events.
+            self.lastArtworkURL = artworkURL
+            self.playbackState.artwork = data
         }
     }
-    
+
 // MARK: - Private Methods
     
     private func executeCommand(_ command: String) async {
@@ -188,7 +186,11 @@ class SpotifyController: MediaControllerProtocol {
                 set repeatState to repeating
                 set currentVolume to sound volume
                 set artworkURL to artwork url of current track
-                return {playerState, currentTrackName, currentTrackArtist, currentTrackAlbum, trackPosition, trackDuration, shuffleState, repeatState, currentVolume, artworkURL}
+                set trackURI to ""
+                try
+                    set trackURI to id of current track
+                end try
+                return {playerState, currentTrackName, currentTrackArtist, currentTrackAlbum, trackPosition, trackDuration, shuffleState, repeatState, currentVolume, artworkURL, trackURI}
             on error
                 return {false, "Unknown", "Unknown", "Unknown", 0, 0, false, false, 50, ""}
             end try
@@ -198,4 +200,34 @@ class SpotifyController: MediaControllerProtocol {
         return try await AppleScriptHelper.execute(script)
     }
     
+}
+
+// Spotify's desktop scripting dictionary supplies an ID but no content rating.
+enum SpotifyRating {
+    static func trackID(_ value: String) -> String? {
+        let id = value.hasPrefix("spotify:track:") ? String(value.dropFirst(14)) : value
+        guard id.range(of: "^[a-zA-Z0-9]{22}$", options: .regularExpression) != nil else { return nil }
+        return id
+    }
+
+    static func parse(_ data: Data, id: String) -> Bool? {
+        guard let html = String(data: data, encoding: .utf8),
+              let start = html.range(of: #"<script[^>]*id=["']__NEXT_DATA__["'][^>]*>"#, options: .regularExpression),
+              let end = html[start.upperBound...].range(of: "</script>") else { return nil }
+        let json = Data(html[start.upperBound..<end.lowerBound].utf8)
+        guard let root = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+              let entity = ["props", "pageProps", "state", "data", "entity"].reduce(Optional(root), {
+                  $0?[$1] as? [String: Any]
+              }),
+              entity["uri"] as? String == "spotify:track:" + id || entity["id"] as? String == id
+        else { return nil }
+        return entity["isExplicit"] as? Bool
+    }
+
+    static func lookup(_ id: String) async -> Bool? {
+        guard let url = URL(string: "https://open.spotify.com/embed/track/" + id),
+              let (data, response) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 8)),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return parse(data, id: id)
+    }
 }

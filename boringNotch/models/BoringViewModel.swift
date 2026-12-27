@@ -190,7 +190,7 @@ class BoringViewModel: NSObject, ObservableObject {
     }
 
     func open() {
-        self.notchSize = openNotchSize
+        self.notchSize = CGSize(width: max(openNotchSize.width, closedNotchSize.width + 180), height: openNotchSize.height)
         self.notchState = .open
         
         // Force music information update when notch is opened

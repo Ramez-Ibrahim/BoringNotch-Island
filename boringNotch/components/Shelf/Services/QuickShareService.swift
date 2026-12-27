@@ -51,7 +51,13 @@ class QuickShareService: ObservableObject {
 
         for svc in services {
             let title = svc.title
-            let imgData = svc.image.tiffRepresentation
+            let icon = svc.image
+            // A symbol-only service icon can have no bitmap representations.
+            let imgData = icon.representations.isEmpty
+                ? icon.cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap {
+                    NSBitmapImageRep(cgImage: $0).representation(using: .tiff, properties: [:])
+                }
+                : icon.tiffRepresentation
             let supportsRawText = svc.canPerform(withItems: ["Test Text"])
             let provider = QuickShareProvider(id: title, imageData: imgData, supportsRawText: supportsRawText)
             if !providers.contains(provider) {

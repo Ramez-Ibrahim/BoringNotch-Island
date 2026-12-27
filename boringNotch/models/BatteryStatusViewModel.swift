@@ -7,7 +7,7 @@ import SwiftUI
 /// A view model that manages and monitors the battery status of the device
 class BatteryStatusViewModel: ObservableObject {
 
-    private var wasCharging: Bool = false
+    private var pendingAlert: Task<Void, Never>?
     private var powerSourceChangedCallback: IOPowerSourceCallbackType?
     private var runLoopSource: Unmanaged<CFRunLoopSource>?
 
@@ -53,48 +53,45 @@ class BatteryStatusViewModel: ObservableObject {
     private func handleBatteryEvent(_ event: BatteryActivityManager.BatteryEvent) {
         switch event {
         case .powerSourceChanged(let isPluggedIn):
-            print("🔌 Power source: \(isPluggedIn ? "Connected" : "Disconnected")")
-            withAnimation {
-                self.isPluggedIn = isPluggedIn
-                self.statusText = isPluggedIn ? "Plugged In" : "Unplugged"
-                self.notifyImportanChangeStatus()
+            guard self.isPluggedIn != isPluggedIn else { return }
+            self.isPluggedIn = isPluggedIn
+            if isPluggedIn {
+                // Start one reveal per connection, even if charge negotiation is slow.
+                statusText = levelBattery >= 100 ? "Full charge" : "Charging"
+                schedulePowerAlert()
+            } else {
+                pendingAlert?.cancel()
+                if coordinator.expandingView.show && coordinator.expandingView.type == .battery {
+                    coordinator.toggleExpandingView(status: false, type: .battery)
+                }
             }
 
         case .batteryLevelChanged(let level):
-            print("🔋 Battery level: \(Int(level))%")
             withAnimation {
                 self.levelBattery = level
             }
 
         case .lowPowerModeChanged(let isEnabled):
-            print("⚡ Low power mode: \(isEnabled ? "Enabled" : "Disabled")")
-            self.notifyImportanChangeStatus()
-            withAnimation {
-                self.isInLowPowerMode = isEnabled
-                self.statusText = "Low Power: \(self.isInLowPowerMode ? "On" : "Off")"
-            }
+            // Update the battery tint without interrupting the current island activity.
+            isInLowPowerMode = isEnabled
 
         case .isChargingChanged(let isCharging):
-            print("🔌 Charging: \(isCharging ? "Yes" : "No")")
-            print("maxCapacity: \(self.maxCapacity)")
-            print("levelBattery: \(self.levelBattery)")
-            self.notifyImportanChangeStatus()
-            withAnimation {
-                self.isCharging = isCharging
-                self.statusText =
-                    isCharging
-                    ? "Charging battery"
-                    : (self.levelBattery < self.maxCapacity ? "Not charging" : "Full charge")
+            self.isCharging = isCharging
+            // Charging can stop before the AC disconnect event. Never open an
+            // alert for that edge. Confirmation only updates the existing reveal.
+            guard isPluggedIn else { return }
+            if isCharging {
+                withAnimation { self.statusText = "Charging" }
+            } else if levelBattery >= 100 {
+                withAnimation { self.statusText = "Full charge" }
             }
 
         case .timeToFullChargeChanged(let time):
-            print("🕒 Time to full charge: \(time) minutes")
             withAnimation {
                 self.timeToFullCharge = time
             }
 
         case .maxCapacityChanged(let capacity):
-            print("🔋 Max capacity: \(capacity)")
             withAnimation {
                 self.maxCapacity = capacity
             }
@@ -114,21 +111,21 @@ class BatteryStatusViewModel: ObservableObject {
             self.isInLowPowerMode = batteryInfo.isInLowPowerMode
             self.timeToFullCharge = batteryInfo.timeToFullCharge
             self.maxCapacity = batteryInfo.maxCapacity
-            self.statusText = batteryInfo.isPluggedIn ? "Plugged In" : "Unplugged"
         }
     }
 
-    /// Notifies important changes in the battery status with an optional delay
-    /// - Parameter delay: The delay before notifying the change, default is 0.0
-    private func notifyImportanChangeStatus(delay: Double = 0.0) {
-        Task {
-            try? await Task.sleep(for: .seconds(delay))
+    // IOKit can report connection, charging and power mode in the same snapshot.
+    private func schedulePowerAlert() {
+        pendingAlert?.cancel()
+        pendingAlert = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
+            guard let self, Defaults[.showPowerStatusNotifications] else { return }
             self.coordinator.toggleExpandingView(status: true, type: .battery)
         }
     }
 
     deinit {
-        print("🔌 Cleaning up battery monitoring...")
+        pendingAlert?.cancel()
         if let managerBatteryId: Int = managerBatteryId {
             managerBattery.removeObserver(byId: managerBatteryId)
         }

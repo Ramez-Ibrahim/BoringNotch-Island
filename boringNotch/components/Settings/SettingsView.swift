@@ -678,6 +678,12 @@ struct Media: View {
             }
             
             Section {
+                Defaults.Toggle(key: .compactMusicIsland) {
+                    Text("Open Now Playing first during playback")
+                }
+                Text("Click the waveform for Home, lyrics and customized controls. Right-click the notch to switch views.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 MusicSlotConfigurationView()
                 Defaults.Toggle(key: .enableLyrics) {
                     HStack {
