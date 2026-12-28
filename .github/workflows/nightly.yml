@@ -28,6 +28,8 @@ env:
 
 jobs:
   prepare:
+    # Only upstream publishes signed dev nightlies and its Sparkle feed.
+    if: github.repository == 'TheBoredTeam/boring.notch'
     name: Prepare nightly metadata
     runs-on: ubuntu-latest
     permissions:

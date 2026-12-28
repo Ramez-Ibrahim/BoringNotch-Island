@@ -25,6 +25,8 @@ concurrency:
 jobs:
   # Single deploy job since we're just deploying
   deploy:
+    # Island checks GitHub releases directly. The Pages feed belongs to upstream.
+    if: github.repository == 'TheBoredTeam/boring.notch'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

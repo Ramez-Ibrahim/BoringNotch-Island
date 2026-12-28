@@ -1,8 +1,17 @@
-name: Crowdin Sync
+name: Validate localization catalog
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  crowdin:
+  validate:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the string catalog used by Crowdin
+        run: python3 -m json.tool boringNotch/Localizable.xcstrings > /dev/null
