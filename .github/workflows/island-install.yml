@@ -1,0 +1,60 @@
+name: Island clean installation
+on:
+  push:
+    branches: ['qa/island-install-1']
+permissions: {}
+jobs:
+  install:
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - name: Verify clean Apple silicon host and download the public release
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          test "$(uname -m)" = arm64
+          test ! -e "/Applications/Boring Notch Island.app"
+          test ! -e "$HOME/Applications/Boring Notch Island.app"
+          test ! -e "$HOME/Library/Containers/io.github.Ramez-Ibrahim.BoringNotchIsland"
+          curl --fail --location --silent --show-error --retry 2 -o island.dmg https://github.com/Ramez-Ibrahim/BoringNotch-Island/releases/download/v1.0.0/BoringNotch-Island-1.0.0-arm64.dmg
+          echo '2368f352cb6dd3b5ca3d67cab0c7203581574b17e5c8c97f233b86b93f42f944  island.dmg' | shasum -a 256 -c -
+          hdiutil verify island.dmg
+      - name: Mount read-only, install in user Applications and detach
+        run: |
+          set -euo pipefail
+          mount="$RUNNER_TEMP/IslandVolume"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" island.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          test "$(readlink "$mount/Applications")" = /Applications
+          mkdir -p "$HOME/Applications"
+          ditto "$mount/Boring Notch Island.app" "$HOME/Applications/Boring Notch Island.app"
+      - name: Verify installed application and embedded helper
+        run: |
+          set -euo pipefail
+          app="$HOME/Applications/Boring Notch Island.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          id=io.github.Ramez-Ibrahim.BoringNotchIsland
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "$id"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = 1.0.0
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/XPCServices/BoringNotchXPCHelper.xpc/Contents/Info.plist")" = "$id.BoringNotchXPCHelper"
+          file "$app/Contents/MacOS/Boring Notch Island"
+      - name: Test first launch and relaunch through Launch Services
+        run: |
+          set -euo pipefail
+          app="$HOME/Applications/Boring Notch Island.app"
+          for attempt in 1 2; do
+            open -g "$app"
+            sleep 10
+            pid=$(pgrep -f "^$app/Contents/MacOS/Boring Notch Island( |$)")
+            echo "Launch $attempt alive after ten seconds (PID $pid)"
+            kill -TERM "$pid"
+            for i in {1..10}; do
+              if ! kill -0 "$pid" 2>/dev/null; then break; fi
+              sleep 1
+            done
+            if kill -0 "$pid" 2>/dev/null; then exit 1; fi
+          done
+      - name: Check Gatekeeper acceptance for public distribution
+        if: always()
+        run: spctl --assess --type execute --verbose=4 "$HOME/Applications/Boring Notch Island.app"
