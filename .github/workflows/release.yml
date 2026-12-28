@@ -56,7 +56,7 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
           for bundle in "$app" "$helper"; do
-            lipo -verify_arch arm64 "$bundle/Contents/MacOS/$(read_key "$bundle" CFBundleExecutable)"
+            lipo "$bundle/Contents/MacOS/$(read_key "$bundle" CFBundleExecutable)" -verify_arch arm64
             codesign --verify --deep --strict "$bundle"
           done
           cp LICENSE THIRD_PARTY_LICENSES "$root/"
